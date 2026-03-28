@@ -1,0 +1,33 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "ue_ros2_feature",
+	"Description": "ROS 2 interface plugin for GEMSTAR — publishes OSI sensor data as ROS 2 topics",
+	"Category": "Game Features",
+	"CreatedBy": "Ximena Andrea Quevedo Martinez",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EnabledByDefault": false,
+	"CanContainContent": true,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "ue_ros2_featureRuntime",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"ExplicitlyLoaded": true,
+	"BuiltInInitialFeatureState": "Active",
+	"Plugins": [
+		{
+			"Name": "GEMSTAR_Interfaces",
+			"Enabled": true
+		}
+	]
+}
