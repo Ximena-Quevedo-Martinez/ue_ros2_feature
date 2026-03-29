@@ -180,7 +180,8 @@ bool AROS2Manager::RegisterDataflow_Implementation(AActor* consumer, FString& pr
 	return false;
 }
 
-// Crea un publisher la primera vez que llega un SensorView de un sensor nuevo
+// Crea un publisher la primera vez que llega un SensorView de un sensor nuevo.
+// Si el sensor no tiene ID (NAME_None), se genera un nombre con contador.
 int32 AROS2Manager::GetOrCreateSensorViewPublisher(const FName& SensorID)
 {
 	if (int32* Existing = SensorViewPublishers.Find(SensorID))
@@ -188,7 +189,10 @@ int32 AROS2Manager::GetOrCreateSensorViewPublisher(const FName& SensorID)
 		return *Existing;
 	}
 
-	FString TopicName = FString::Printf(TEXT("sensor_view/%s"), *SensorID.ToString());
+	FString SensorName = SensorID.IsNone()
+		? FString::Printf(TEXT("sensor_%d"), SensorViewPublishers.Num())
+		: SensorID.ToString();
+	FString TopicName = FString::Printf(TEXT("sensor_view/%s"), *SensorName);
 	int32 Index = ROS2Node.CreatePublisher(TopicName);
 	if (Index >= 0)
 	{
@@ -205,7 +209,10 @@ int32 AROS2Manager::GetOrCreateSensorDataPublisher(const FName& SensorID)
 		return *Existing;
 	}
 
-	FString TopicName = FString::Printf(TEXT("sensor_data/%s"), *SensorID.ToString());
+	FString SensorName = SensorID.IsNone()
+		? FString::Printf(TEXT("sensor_%d"), SensorDataPublishers.Num())
+		: SensorID.ToString();
+	FString TopicName = FString::Printf(TEXT("sensor_data/%s"), *SensorName);
 	int32 Index = ROS2Node.CreatePublisher(TopicName);
 	if (Index >= 0)
 	{
