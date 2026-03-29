@@ -10,6 +10,7 @@
 // de OSI para Python o C++.
 
 #include "ROS2Manager.h"
+#include "osi_common.pb.h"
 
 AROS2Manager::AROS2Manager()
 {
@@ -141,24 +142,30 @@ void AROS2Manager::SensorDataUpdate_Implementation(FSensorData& sensorData)
 }
 
 // Callback: actualizacion de posicion de vehiculo
+// Convierte FVehicleDataUpdateData (struct de UE) a osi3::BaseMoving (protobuf OSI)
+// para mantener consistencia con los demas topics que publican protobuf serializado.
+// Nota: UE usa centimetros mano izquierda, OSI usa metros mano derecha — aqui
+// aplicamos la conversion basica (cm->m, invertir Y).
 void AROS2Manager::VehicleDataUpdate_Implementation(FVehicleDataUpdateData& data)
 {
 	if (!ROS2Node.IsInitialized() || VehiclePublisherIndex < 0) return;
 
-	// Por ahora serializar como JSON simple
-	// En Phase 2 se usara osi3::MovingObject serializado a protobuf
-	FString VehicleJson = FString::Printf(
-		TEXT("{\"name\":\"%s\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"speed\":%.3f}"),
-		*data.Name.ToString(),
-		data.Position.GetLocation().X,
-		data.Position.GetLocation().Y,
-		data.Position.GetLocation().Z,
-		data.speed);
+	osi3::BaseMoving base;
 
-	FTCHARToUTF8 Utf8(*VehicleJson);
+	// Convertir posicion de UE (cm, mano izquierda) a OSI (m, mano derecha)
+	base.mutable_position()->set_x(data.Position.GetLocation().X / 100.0);
+	base.mutable_position()->set_y(-data.Position.GetLocation().Y / 100.0);
+	base.mutable_position()->set_z(data.Position.GetLocation().Z / 100.0);
+
+	// Convertir bounding box de UE (cm) a OSI (m)
+	base.mutable_dimension()->set_length(data.BoundingBox.X / 100.0);
+	base.mutable_dimension()->set_width(data.BoundingBox.Y / 100.0);
+	base.mutable_dimension()->set_height(data.BoundingBox.Z / 100.0);
+
+	std::string serialized = base.SerializeAsString();
 	ROS2Node.Publish(VehiclePublisherIndex,
-		reinterpret_cast<const uint8*>(Utf8.Get()),
-		Utf8.Length());
+		reinterpret_cast<const uint8*>(serialized.data()),
+		serialized.size());
 }
 
 // Callback: actualizacion de semaforos
