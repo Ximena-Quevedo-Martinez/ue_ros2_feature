@@ -23,6 +23,14 @@ bool FROS2Node::Init(const FString& NodeName, const FString& Namespace)
 {
 	if (bInitialized) return true;
 
+	// Asegurar que RMW_IMPLEMENTATION este configurado. Si no lo esta,
+	// rcl_init puede fallar o elegir un middleware incorrecto.
+	// Usamos rmw_fastrtps_cpp que es el default de Humble y viene bundled.
+	if (!FPlatformMisc::GetEnvironmentVariable(TEXT("RMW_IMPLEMENTATION")).Len())
+	{
+		FPlatformMisc::SetEnvironmentVar(TEXT("RMW_IMPLEMENTATION"), TEXT("rmw_fastrtps_cpp"));
+	}
+
 	// Inicializar el contexto ROS 2 (equivalente a rclcpp::init())
 	rcl_init_options_t InitOptions = rcl_get_zero_initialized_init_options();
 	rcl_ret_t Ret = rcl_init_options_init(&InitOptions, Allocator);
