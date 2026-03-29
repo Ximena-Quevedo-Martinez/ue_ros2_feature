@@ -125,11 +125,14 @@ bool FROS2Node::Publish(int32 PublisherIndex, const uint8* Data, int32 DataLen)
 	std_msgs__msg__UInt8MultiArray__init(&Msg);
 
 	// Copiar los datos de protobuf al campo data del mensaje
-	if (rosidl_runtime_c__uint8__Sequence__init(&Msg.data, DataLen))
+	if (!rosidl_runtime_c__uint8__Sequence__init(&Msg.data, DataLen))
 	{
-		FMemory::Memcpy(Msg.data.data, Data, DataLen);
-		Msg.data.size = DataLen;
+		// Si falla la asignacion de memoria, no publicar datos corruptos
+		std_msgs__msg__UInt8MultiArray__fini(&Msg);
+		return false;
 	}
+	FMemory::Memcpy(Msg.data.data, Data, DataLen);
+	Msg.data.size = DataLen;
 
 	rcl_ret_t Ret = rcl_publish(&Publishers[PublisherIndex], &Msg, nullptr);
 
