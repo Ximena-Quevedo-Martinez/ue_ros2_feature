@@ -35,6 +35,13 @@ public:
 	FROS2Node();
 	~FROS2Node();
 
+	// No se puede copiar ni mover: los handles rcl (contexto, nodo, publishers)
+	// no son copiables — una copia causaria double-free al destruir.
+	FROS2Node(const FROS2Node&) = delete;
+	FROS2Node& operator=(const FROS2Node&) = delete;
+	FROS2Node(FROS2Node&&) = delete;
+	FROS2Node& operator=(FROS2Node&&) = delete;
+
 	/** Inicializa el contexto ROS 2 y crea un nodo. Retorna true si tuvo exito. */
 	bool Init(const FString& NodeName, const FString& Namespace);
 
