@@ -246,7 +246,7 @@ void FROS2Node::SpinOnce()
 	rcl_ret_t Ret = rcl_wait_set_init(&WaitSet, NumSubs, 0, 0, 0, 0, 0, &Context, Allocator);
 	if (Ret != RCL_RET_OK) return;
 
-	rcl_wait_set_clear(&WaitSet);
+	(void)rcl_wait_set_clear(&WaitSet);
 	for (auto& Entry : Subscriptions)
 	{
 		(void)rcl_wait_set_add_subscription(&WaitSet, &Entry.Sub, nullptr);
