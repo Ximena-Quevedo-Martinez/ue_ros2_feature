@@ -21,6 +21,8 @@
 #include "rcl/rcl.h"
 #include "rcl/node.h"
 #include "rcl/publisher.h"
+#include "rcl/subscription.h"
+#include "rcl/wait.h"
 #include "rcl/context.h"
 #include "rcl/init.h"
 #include "rcutils/logging.h"
@@ -35,8 +37,7 @@ public:
 	FROS2Node();
 	~FROS2Node();
 
-	// No se puede copiar ni mover: los handles rcl (contexto, nodo, publishers)
-	// no son copiables — una copia causaria double-free al destruir.
+	// No se puede copiar ni mover: los handles rcl no son copiables.
 	FROS2Node(const FROS2Node&) = delete;
 	FROS2Node& operator=(const FROS2Node&) = delete;
 	FROS2Node(FROS2Node&&) = delete;
@@ -48,13 +49,37 @@ public:
 	/** Cierra el nodo y el contexto. Se puede llamar multiples veces. */
 	void Shutdown();
 
-	/** Crea un publisher de std_msgs/msg/UInt8MultiArray en el topic dado. Retorna indice o -1 si falla. */
+	// --- Publishers ---
+
+	/** Crea un publisher de std_msgs/msg/UInt8MultiArray (OSI binary blobs). */
 	int32 CreatePublisher(const FString& TopicName);
 
-	/** Publica bytes serializados en el publisher del indice dado. */
+	/** Crea un publisher con type support arbitrario (para adore_ros2_msgs, etc.). */
+	int32 CreateTypedPublisher(const FString& TopicName,
+	                           const rosidl_message_type_support_t* TypeSupport);
+
+	/** Publica bytes serializados como UInt8MultiArray. */
 	bool Publish(int32 PublisherIndex, const uint8* Data, int32 DataLen);
 
-	/** Spin no-bloqueante — drena callbacks pendientes (para Phase 2: subscripciones). */
+	/** Publica un mensaje rcl ya construido directamente (sin UInt8MultiArray wrapper). */
+	bool PublishTyped(int32 PublisherIndex, const void* Msg);
+
+	// --- Subscriptions ---
+
+	/**
+	 * Crea una subscripcion. El callback recibe un void* al mensaje deserializado.
+	 * El llamador es responsable de castear al tipo correcto y de que la memoria
+	 * del mensaje sea valida durante el callback.
+	 * InitFn/FiniFn: funciones __init/__fini del tipo generado por rosidl.
+	 */
+	int32 CreateSubscription(const FString& TopicName,
+	                         const rosidl_message_type_support_t* TypeSupport,
+	                         TFunction<void(void*)> Callback,
+	                         TFunction<bool(void*)> InitFn,
+	                         TFunction<void(void*)> FiniFn,
+	                         int32 MsgSizeBytes);
+
+	/** Drena todas las subscripciones pendientes. Non-blocking (timeout=0). */
 	void SpinOnce();
 
 	bool IsInitialized() const { return bInitialized; }
@@ -65,4 +90,14 @@ private:
 	rcl_node_t Node;
 	rcl_allocator_t Allocator;
 	TArray<rcl_publisher_t> Publishers;
+
+	struct FSubscriptionEntry
+	{
+		rcl_subscription_t Sub;
+		TFunction<void(void*)> Callback;
+		TFunction<bool(void*)> InitFn;   // rosidl __init
+		TFunction<void(void*)> FiniFn;   // rosidl __fini
+		int32 MsgSizeBytes;               // sizeof(MsgType) for stack allocation
+	};
+	TArray<FSubscriptionEntry> Subscriptions;
 };

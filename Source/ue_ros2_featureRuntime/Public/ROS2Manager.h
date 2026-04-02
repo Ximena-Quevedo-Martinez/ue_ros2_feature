@@ -74,9 +74,37 @@ private:
 	int32 VehiclePublisherIndex = -1;
 	int32 TrafficLightPublisherIndex = -1;
 
+	// --- ADORe-native publishers and subscription ---
+
+	/** Publica /ego_vehicle/vehicle_state_dynamic (solo para el Ego, ObjectId==0) */
+	int32 VehicleStateDynamicPublisherIndex = -1;
+
+	/** Publica /ego_vehicle/traffic_participants (todos los NPCs, batch por tick) */
+	int32 TrafficParticipantsPublisherIndex = -1;
+
+	/** Suscripcion a /ego_vehicle/next_vehicle_command */
+	int32 VehicleCommandSubscriptionIndex = -1;
+
+	/** Buffer de NPCs acumulados en el tick actual para el batch de TrafficParticipantSet */
+	TArray<FVehicleDataUpdateData> PendingParticipants;
+
+	/** Ultimo VehicleCommand recibido de ADORe (Phase 3: alimentar a esmini) */
+	double LastCommandSteeringAngle = 0.0;
+	double LastCommandAcceleration  = 0.0;
+
+	/** Offset UTM: suma al RawX/Y para que las coordenadas de ADORe sean absolutas */
+	double UTMOffsetX = 0.0;
+	double UTMOffsetY = 0.0;
+
 	/** Obtiene o crea un publisher para un sensor dado */
 	int32 GetOrCreateSensorViewPublisher(const FName& SensorID);
 	int32 GetOrCreateSensorDataPublisher(const FName& SensorID);
+
+	/** Publica el estado del Ego como VehicleStateDynamic */
+	void PublishVehicleStateDynamic(const FVehicleDataUpdateData& data);
+
+	/** Publica el batch de NPCs acumulado como TrafficParticipantSet */
+	void PublishTrafficParticipantSet();
 
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "GEMSTAR")

@@ -12,6 +12,14 @@
 #include "ROS2Manager.h"
 #include "osi_common.pb.h"
 
+// ADORe-native message types (built with Humble, ABI-compatible at RTPS level)
+#include "adore_ros2_msgs/msg/vehicle_state_dynamic.h"
+#include "adore_ros2_msgs/msg/vehicle_command.h"
+#include "adore_ros2_msgs/msg/traffic_participant_set.h"
+#include "adore_ros2_msgs/msg/traffic_participant_detection.h"
+#include "adore_ros2_msgs/msg/traffic_participant.h"
+#include "adore_ros2_msgs/msg/traffic_classification.h"
+
 AROS2Manager::AROS2Manager()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -32,10 +40,16 @@ void AROS2Manager::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	if (ROS2Node.IsInitialized())
+	if (!ROS2Node.IsInitialized()) return;
+
+	// Drenar mensajes de control entrantes (VehicleCommand de ADORe)
+	ROS2Node.SpinOnce();
+
+	// Publicar batch de NPCs acumulados por los callbacks de VehicleDataUpdate
+	if (PendingParticipants.Num() > 0)
 	{
-		// Phase 2: aqui se drenaran subscripciones entrantes (comandos de control)
-		ROS2Node.SpinOnce();
+		PublishTrafficParticipantSet();
+		PendingParticipants.Empty();
 	}
 }
 
@@ -76,17 +90,61 @@ void AROS2Manager::Configure(TMap<FString, FInnerConfig> Configurations, AGEMSTA
 			return;
 		}
 
-		// Crear publishers fijos (vehiculo y semaforos)
+		// Offset UTM para coordenadas ADORe (esmini = relativo a escenario, ADORe = UTM absoluto)
+		const FString* OffsetXStr = Config.Value.Entries.Find("UTMOffsetX");
+		if (OffsetXStr) UTMOffsetX = FCString::Atod(**OffsetXStr);
+		const FString* OffsetYStr = Config.Value.Entries.Find("UTMOffsetY");
+		if (OffsetYStr) UTMOffsetY = FCString::Atod(**OffsetYStr);
+
+		// Crear publishers fijos (vehiculo y semaforos, legado OSI/protobuf)
 		VehiclePublisherIndex = ROS2Node.CreatePublisher(TEXT("vehicle"));
 		TrafficLightPublisherIndex = ROS2Node.CreatePublisher(TEXT("traffic_lights"));
 
-		// Conectar a los sensores configurados en Input=[]
-		// Mismo patron que LogManager: ConnectInputs registra este actor
-		// como consumidor de los productores listados
+		// Crear publishers ADORe-native (adore_ros2_msgs tipos C)
+		VehicleStateDynamicPublisherIndex = ROS2Node.CreateTypedPublisher(
+			TEXT("vehicle_state_dynamic"),
+			ROSIDL_GET_MSG_TYPE_SUPPORT(adore_ros2_msgs, msg, VehicleStateDynamic));
+
+		TrafficParticipantsPublisherIndex = ROS2Node.CreateTypedPublisher(
+			TEXT("traffic_participants"),
+			ROSIDL_GET_MSG_TYPE_SUPPORT(adore_ros2_msgs, msg, TrafficParticipantSet));
+
+		// Subscripcion a VehicleCommand de ADORe
+		VehicleCommandSubscriptionIndex = ROS2Node.CreateSubscription(
+			TEXT("next_vehicle_command"),
+			ROSIDL_GET_MSG_TYPE_SUPPORT(adore_ros2_msgs, msg, VehicleCommand),
+			[this](void* MsgPtr) {
+				auto* Cmd = static_cast<adore_ros2_msgs__msg__VehicleCommand*>(MsgPtr);
+				LastCommandSteeringAngle = Cmd->steering_angle;
+				LastCommandAcceleration  = Cmd->acceleration;
+				if (debugmode)
+				{
+					UE_LOG(LogTemp, Log, TEXT("ROS2: VehicleCommand received: steer=%.4f acc=%.3f"),
+						Cmd->steering_angle, Cmd->acceleration);
+				}
+			},
+			// VehicleCommand has no sequences — init is just memset(0), always succeeds
+			[](void* MsgPtr) -> bool {
+				FMemory::Memzero(MsgPtr, sizeof(adore_ros2_msgs__msg__VehicleCommand));
+				return true;
+			},
+			[](void* /*MsgPtr*/) { /* no heap members to free */ },
+			sizeof(adore_ros2_msgs__msg__VehicleCommand));
+
+		// Conectar a los sensores configurados en Input=[] (SensorView/SensorData)
 		const FString* Inputs = Config.Value.Entries.Find("Input");
 		if (Inputs)
 		{
 			ConnectInputs(Inputs, root, this, GEMSTARInterfaceType::SENSORVIEW);
+		}
+
+		// Conectar al proveedor de datos de vehiculo (VehicleInput=[esmini]) para
+		// recibir VehicleDataUpdate callbacks y publicar topics ADORe-native.
+		// EsminiManager registra consumers solo bajo TRAFFICUPDATE (ver RegisterDataflow_Implementation).
+		const FString* VehicleInputs = Config.Value.Entries.Find("VehicleInput");
+		if (VehicleInputs)
+		{
+			ConnectInputs(VehicleInputs, root, this, GEMSTARInterfaceType::TRAFFICUPDATE);
 		}
 	}
 }
@@ -141,31 +199,134 @@ void AROS2Manager::SensorDataUpdate_Implementation(FSensorData& sensorData)
 	}
 }
 
-// Callback: actualizacion de posicion de vehiculo
-// Convierte FVehicleDataUpdateData (struct de UE) a osi3::BaseMoving (protobuf OSI)
-// para mantener consistencia con los demas topics que publican protobuf serializado.
-// Nota: UE usa centimetros mano izquierda, OSI usa metros mano derecha — aqui
-// aplicamos la conversion basica (cm->m, invertir Y).
+// Callback: actualizacion de posicion de vehiculo.
+// ObjectId==0 es el Ego (convencion de esmini) — se publica como VehicleStateDynamic.
+// El resto son NPCs — se acumulan para publicarse como TrafficParticipantSet en Tick().
+// Tambien publica el legacy OSI topic para compatibilidad con herramientas existentes.
 void AROS2Manager::VehicleDataUpdate_Implementation(FVehicleDataUpdateData& data)
 {
-	if (!ROS2Node.IsInitialized() || VehiclePublisherIndex < 0) return;
+	if (!ROS2Node.IsInitialized()) return;
 
-	osi3::BaseMoving base;
+	// --- Legacy OSI publish (protobuf, topic "vehicle") ---
+	if (VehiclePublisherIndex >= 0)
+	{
+		osi3::BaseMoving base;
+		base.mutable_position()->set_x(data.Position.GetLocation().X / 100.0);
+		base.mutable_position()->set_y(-data.Position.GetLocation().Y / 100.0);
+		base.mutable_position()->set_z(data.Position.GetLocation().Z / 100.0);
+		base.mutable_dimension()->set_length(data.BoundingBox.X / 100.0);
+		base.mutable_dimension()->set_width(data.BoundingBox.Y / 100.0);
+		base.mutable_dimension()->set_height(data.BoundingBox.Z / 100.0);
+		std::string serialized = base.SerializeAsString();
+		ROS2Node.Publish(VehiclePublisherIndex,
+			reinterpret_cast<const uint8*>(serialized.data()),
+			serialized.size());
+	}
 
-	// Convertir posicion de UE (cm, mano izquierda) a OSI (m, mano derecha)
-	base.mutable_position()->set_x(data.Position.GetLocation().X / 100.0);
-	base.mutable_position()->set_y(-data.Position.GetLocation().Y / 100.0);
-	base.mutable_position()->set_z(data.Position.GetLocation().Z / 100.0);
+	// --- ADORe-native publish ---
+	if (data.ObjectId == 0)
+	{
+		// Ego vehicle -> vehicle_state_dynamic
+		PublishVehicleStateDynamic(data);
+	}
+	else
+	{
+		// NPC or bicycle -> batch for TrafficParticipantSet
+		PendingParticipants.Add(data);
+	}
+}
 
-	// Convertir bounding box de UE (cm) a OSI (m)
-	base.mutable_dimension()->set_length(data.BoundingBox.X / 100.0);
-	base.mutable_dimension()->set_width(data.BoundingBox.Y / 100.0);
-	base.mutable_dimension()->set_height(data.BoundingBox.Z / 100.0);
+void AROS2Manager::PublishVehicleStateDynamic(const FVehicleDataUpdateData& data)
+{
+	if (VehicleStateDynamicPublisherIndex < 0) return;
 
-	std::string serialized = base.SerializeAsString();
-	ROS2Node.Publish(VehiclePublisherIndex,
-		reinterpret_cast<const uint8*>(serialized.data()),
-		serialized.size());
+	adore_ros2_msgs__msg__VehicleStateDynamic Msg;
+	FMemory::Memzero(&Msg, sizeof(Msg));
+
+	// RawX/Y/Z are esmini coords (meters, right-handed).
+	// Add UTM offset to produce absolute UTM position expected by ADORe.
+	Msg.x = static_cast<double>(data.RawX) + UTMOffsetX;
+	Msg.y = static_cast<double>(data.RawY) + UTMOffsetY;
+	Msg.z = static_cast<double>(data.RawZ);
+	Msg.vx = static_cast<double>(data.Vx);
+	Msg.vy = static_cast<double>(data.Vy);
+	Msg.yaw_angle     = static_cast<double>(data.HeadingRad);
+	Msg.yaw_rate      = 0.0; // not available from esmini
+	Msg.steering_angle = static_cast<double>(data.SteeringAngle);
+	Msg.ax = 0.0;
+	Msg.ay = 0.0;
+	Msg.time = static_cast<double>(data.Timestamp);
+	// header.stamp left zeroed — ADORe uses time field
+
+	ROS2Node.PublishTyped(VehicleStateDynamicPublisherIndex, &Msg);
+
+	if (debugmode)
+	{
+		UE_LOG(LogTemp, Log, TEXT("ROS2: VehicleStateDynamic x=%.2f y=%.2f yaw=%.3f spd=%.2f"),
+			Msg.x, Msg.y, Msg.yaw_angle, data.speed);
+	}
+}
+
+void AROS2Manager::PublishTrafficParticipantSet()
+{
+	if (TrafficParticipantsPublisherIndex < 0 || PendingParticipants.Num() == 0) return;
+
+	int32 N = PendingParticipants.Num();
+
+	// Allocate and init the set message (zeroes all sub-sequences)
+	adore_ros2_msgs__msg__TrafficParticipantSet* SetMsg =
+		adore_ros2_msgs__msg__TrafficParticipantSet__create();
+	if (!SetMsg) return;
+
+	// Allocate N detection entries (each entry recursively inits sub-sequences)
+	if (!adore_ros2_msgs__msg__TrafficParticipantDetection__Sequence__init(&SetMsg->data, N))
+	{
+		adore_ros2_msgs__msg__TrafficParticipantSet__destroy(SetMsg);
+		return;
+	}
+
+	for (int32 i = 0; i < N; ++i)
+	{
+		const FVehicleDataUpdateData& Src = PendingParticipants[i];
+		adore_ros2_msgs__msg__TrafficParticipantDetection& Det = SetMsg->data.data[i];
+
+		// Motion state
+		adore_ros2_msgs__msg__VehicleStateDynamic& Ms = Det.participant_data.motion_state;
+		Ms.x = static_cast<double>(Src.RawX) + UTMOffsetX;
+		Ms.y = static_cast<double>(Src.RawY) + UTMOffsetY;
+		Ms.z = static_cast<double>(Src.RawZ);
+		Ms.vx = static_cast<double>(Src.Vx);
+		Ms.vy = static_cast<double>(Src.Vy);
+		Ms.yaw_angle = static_cast<double>(Src.HeadingRad);
+		Ms.time = static_cast<double>(Src.Timestamp);
+
+		// Classification: map esmini objectCategory to ADORe type_id
+		// esmini objectType 2 = Pedestrian, objectCategory 6 = Bicycle
+		uint8_t type_id = adore_ros2_msgs__msg__TrafficClassification__CAR; // default
+		if (Src.ObjectType == 2)
+		{
+			type_id = adore_ros2_msgs__msg__TrafficClassification__PEDESTRIAN;
+		}
+		else if (Src.ObjectCategory == 6)
+		{
+			type_id = adore_ros2_msgs__msg__TrafficClassification__BICYCLE;
+		}
+		Det.participant_data.classification.type_id = type_id;
+
+		// Tracking ID and sensor bitfield
+		Det.participant_data.tracking_id = Src.ObjectId;
+		Det.detection_by_sensor =
+			adore_ros2_msgs__msg__TrafficParticipantDetection__LIDAR;
+	}
+
+	ROS2Node.PublishTyped(TrafficParticipantsPublisherIndex, SetMsg);
+
+	if (debugmode)
+	{
+		UE_LOG(LogTemp, Log, TEXT("ROS2: TrafficParticipantSet published (%d participants)"), N);
+	}
+
+	adore_ros2_msgs__msg__TrafficParticipantSet__destroy(SetMsg);
 }
 
 // Callback: actualizacion de semaforos
